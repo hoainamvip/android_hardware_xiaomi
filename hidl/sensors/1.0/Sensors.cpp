@@ -18,9 +18,12 @@
 #include "convert.h"
 #include "multihal.h"
 
+#include <android-base/file.h>
 #include <android-base/logging.h>
 
 #include <sys/stat.h>
+
+#include <string>
 
 namespace android {
 namespace hardware {
@@ -36,6 +39,25 @@ static bool UseMultiHal() {
     const std::string& name = MULTI_HAL_CONFIG_FILE_PATH;
     struct stat buffer;
     return (stat(name.c_str(), &buffer) == 0);
+}
+
+/*
+ * sensors.ssc.so waits several seconds at every start for the sensors on this list and never
+ * removes one. The registry service is not a sensor, but a late reply from it
+ * can get recorded as one.
+ */
+static void DropRegistryFromSensorsList() {
+    static const std::string kPath = "/mnt/vendor/persist/sensors/sensors_list.txt";
+    static const std::string kEntry = "registry\n";
+
+    std::string list;
+    if (!base::ReadFileToString(kPath, &list)) return;
+
+    const size_t pos = ("\n" + list).find("\n" + kEntry);
+    if (pos == std::string::npos) return;
+
+    list.erase(pos, kEntry.size());
+    if (!base::WriteStringToFile(list, kPath)) PLOG(ERROR) << "Failed to update " << kPath;
 }
 
 static Result ResultFromStatus(status_t err) {
@@ -55,6 +77,9 @@ static Result ResultFromStatus(status_t err) {
 
 Sensors::Sensors() : mInitCheck(NO_INIT), mSensorModule(nullptr), mSensorDevice(nullptr) {
     status_t err = OK;
+
+    DropRegistryFromSensorsList();
+
     if (UseMultiHal()) {
         mSensorModule = ::get_multi_hal_module_info();
     } else {
